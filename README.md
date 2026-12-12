@@ -1,6 +1,6 @@
 # NAV2 Expert Chunk-4
 
-本仓库对应 **2026-12-11 官方专家实走、沿线距离热图、四步动作均衡版**。它提供数据读取与验收、Habitat 构造核心、动作重分配、Qwen3.5-4B 双卡训练和 R2R 闭环评测代码。首次接手项目，建议先下载固定版本，用下方命令读出一帧，再准备 GPU 环境。
+本仓库对应 **2026-12-11 官方专家实走、沿线距离热图、四步动作均衡版**。它提供数据读取与验收、Habitat 构造核心、动作重分配和 Qwen3.5-4B 双卡训练代码。首次接手项目，建议先下载固定版本，用下方命令读出一帧，再准备 GPU 环境。
 
 **[公开数据集与下载申请](https://huggingface.co/datasets/WaltzZ105/nav2-expert-chunk4-20261211)** · **[固定数据版本](https://huggingface.co/datasets/WaltzZ105/nav2-expert-chunk4-20261211/tree/9a296464b305b27aed299f87f810e0d5a0a46f73)**
 
@@ -83,30 +83,27 @@ python construction/upper_balance.py
 
 从空场景**重新渲染**另需 Habitat、获授权的 MP3D 场景和语义网格、VLN-CE episode、冻结专家动作和各指令终点要求。构造代码中的函数接收这些输入。语义视图组件从 `NAV2_SCENES` 加载场景，可在 Linux 用 `c++ -O3 -std=c++17 -fPIC -shared construction/visibility.cpp -o construction/visibility.so` 编译。历史集群的调度器和逐指令人工整理的输入不在本仓库；从发布包读数据、重算最终动作标签和训练均可跳过重新渲染。
 
-## 3. 双卡训练与闭环
+## 3. 双卡训练
 
 正式训练配置是 **Qwen3.5-4B、语言层 LoRA、无记忆模块**，输入含最近最多 16 个专家动作。使用两张 CUDA GPU 分摊原来的有效 batch；四个长度段的有效 batch 分别为 1024、512、512、256。一次全量为 988 次参数更新，学习率峰值 6e-5，预热 30 步。长度分组和配置文件随代码提供，绑定上述数据版本。
 
-准备两个环境。训练环境安装与硬件匹配的 CUDA PyTorch、torchvision 和 [Python 依赖](training/requirements.txt)；历史 H100 环境使用 PyTorch 2.6.0+cu124。模拟器环境使用 Habitat-Lab/Sim 0.2.4 和可用的 EGL 渲染。准备本地 Qwen3.5-4B 权重、R2R VLN-CE 的 val_unseen 标注和 MP3D 场景。训练缓存约再占 20 GB，另为权重、检查点和评测轨迹预留空间。
+在训练环境中安装与硬件匹配的 CUDA PyTorch、torchvision 和下列 Python 依赖，并准备本地 Qwen3.5-4B 权重。历史 H100 环境使用 PyTorch 2.6.0+cu124。训练缓存约再占 20 GB，另为权重和检查点预留空间。
 
 ```bash
 # NAV2_DATA 仍指向前面解包的目录。以下路径替换为接手机器上的绝对路径。
 export NAV2_MODEL=/path/to/Qwen3.5-4B
 export NAV2_RUN="$PWD/runs/expert-chunk4"
-export NAV2_SIM_PYTHON=/path/to/habitat-env/bin/python
-export NAV2_EVAL_SCENES=/path/to/scene_datasets
-export NAV2_EVAL_EPISODES=/path/to/r2r/val_unseen/val_unseen.json.gz
 python -m pip install -r training/requirements.txt
 bash training/train.sh
 ```
 
-入口尊重调度器的 `CUDA_VISIBLE_DEVICES`，需要恰好两张可见 GPU。模拟器有额外库路径时设置 `NAV2_SIM_PYTHONPATH` 和 `NAV2_SIM_LD_LIBRARY_PATH`。首次启动从分片生成随机读取缓存，再启动 DDP。显存不足会降低微批大小并从检查点重试。使用同一个专用 `NAV2_RUN` 可恢复中断训练；同一目录同时只运行一个训练作业。
+入口尊重调度器的 `CUDA_VISIBLE_DEVICES`，需要恰好两张可见 GPU。首次启动从分片生成随机读取缓存，再启动 DDP。显存不足会降低微批大小并从检查点重试。使用同一个专用 `NAV2_RUN` 可恢复中断训练；同一目录同时只运行一个训练作业。
 
-第 200、400、600、800 步和最后的第 988 步运行[固定 128 个 R2R val_unseen episode](training/eval/panel128.json)。闭环真正执行动作，每轮最多 220 个基础动作。训练日志在 `logs/`，恢复点在 `resume.pt`，每次评测的 `summary.json`、逐条轨迹和最终完成记录在 `published/`。
+训练日志在 `logs/`。第 1 步、每 20 步和最后一步保存 `resume.pt`。第 988 步结束后，查看 `published/COMPLETE.json` 确认已训练 648,572 帧，并通过 `published/latest.json` 定位最终检查点。
 
 ## 4. 接手时核对什么
 
 - 下载文件大小、SHA256、episode 和窗口数应与本页一致。
 - 缓存构建器会逐个校验 tar 的 SHA256，核对帧索引、1,946,591 条动作标签及 78 个仅热图窗口。
-- 训练配置中的 `plan_sha` 应为 `b3d42a5551a602a99a033a5910c597bedb986b33c8ad6e56a78b103a0827ada5`，总更新数为 988。每次评测应覆盖完整的 128 个 episode。
+- 训练配置中的 `plan_sha` 应为 `b3d42a5551a602a99a033a5910c597bedb986b33c8ad6e56a78b103a0827ada5`，总更新数为 988。
 - 发布数据与代码分别版本化。引用或复现实验时同时记录本 Git 提交和上面的 HF revision。使用条款见 [NOTICE.md](NOTICE.md)。

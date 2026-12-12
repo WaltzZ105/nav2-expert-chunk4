@@ -9,7 +9,6 @@ import json
 import math
 import os
 import shutil
-import subprocess
 import time
 from pathlib import Path
 
@@ -119,8 +118,7 @@ def run(args):
         config=dict(world=world,epochs=1,frames=len(ds),episodes=len(ds.episodes),index=INDEX_SHA,plan_sha=plan_sha,
                     updates=len(batches),profiles=profiles,global_batches=[4*n for n in sizes],memory=False,
                     model=str(args.model),release=str(args.release),language_lora_targets=40,rank=8,alpha=16,history=16,
-                    action_padding='ignore after first STOP',heat_pos_weight=10,peak_lr=6e-5,warmup=30,start=start,
-                    eval_every=args.eval_every if args.yield_for_eval else None)
+                    action_padding='ignore after first STOP',heat_pos_weight=10,peak_lr=6e-5,warmup=30,start=start)
         for root in [args.work,args.publish]:write_json(root/'training-config.json',config)
         print('TRAINING',json.dumps(config),flush=True)
     # A retry may split measured local batches without changing shuffle, effective batch or LR.
@@ -171,8 +169,7 @@ def run(args):
             write_json(args.work/'progress.json',record)
             if u<=2 or u%50==0 or u==len(batches):write_json(args.publish/'progress.json',record)
         final=u==len(batches)
-        eval_due=args.yield_for_eval and (u%args.eval_every==0 or final)
-        save_now=u==1 or u%20==0 or final or eval_due
+        save_now=u==1 or u%20==0 or final
         if save_now:
             if rank==0:
                 state=net.checkpoint(u,dict(cell_xy_m=torch.from_numpy(xy),alphabet=ALPHABET,memory=False,backbone_path=str(args.model)))
@@ -181,7 +178,7 @@ def run(args):
                 reloaded=torch.load(checkpoint,map_location='cpu',weights_only=True,mmap=True)
                 assert reloaded['update']==u and torch.equal(reloaded['model']['cell_xy_m'],state['cell_xy_m'])
                 del reloaded,data,state
-                if u==1 or eval_due or final:
+                if u==1 or u%200==0 or final:
                     # Use alternating persistent slots; advance the pointer only after a complete copy.
                     slot=(u//200)%2 if not final else 1
                     dst=args.publish/f'resume-{slot}.pt'
@@ -189,12 +186,7 @@ def run(args):
                     assert dst.stat().st_size==checkpoint.stat().st_size
                     write_json(args.publish/'latest.json',dict(file=dst.name,update=u,frames=seen,bytes=dst.stat().st_size,index=INDEX_SHA))
                 print('CHECKPOINT',u,checkpoint.stat().st_size,flush=True)
-                if eval_due:
-                    write_json(args.work/'eval-ready.json',dict(update=u,total=len(batches),plan_sha=plan_sha))
             dist.barrier()
-        if eval_due and not final:
-            dist.destroy_process_group()
-            return
     assert seen==648572
     if rank==0:
         write_json(args.publish/'COMPLETE.json',dict(updates=len(batches),frames=seen,index=INDEX_SHA))
@@ -204,6 +196,4 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     for k in ('work','release','model','publish'):p.add_argument('--'+k,type=Path,required=True)
     p.add_argument('--split',type=int,default=1);p.add_argument('--workers',type=int,default=4)
-    p.add_argument('--yield-for-eval',action='store_true')
-    p.add_argument('--eval-every',type=int,default=200)
     run(p.parse_args())
